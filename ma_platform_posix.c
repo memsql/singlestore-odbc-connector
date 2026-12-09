@@ -28,8 +28,11 @@
 #include <stdarg.h>
 #include <unistd.h>
 #include <pwd.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/select.h>
 #include <netdb.h>
 #include <arpa/inet.h>
 #include "ma_conv_charset.h"
@@ -421,8 +424,11 @@ BOOL MADB_GetOsUser(char *Buffer, size_t Size)
 {
   struct passwd pwd;
   struct passwd *result = NULL;
-  char pwbuf[1024];
+  char *pwbuf = NULL;
+  size_t pwbuf_len;
+  long size_max;
   const char *user = NULL;
+  int rc;
 
   if (!Buffer || Size == 0)
   {
@@ -431,12 +437,32 @@ BOOL MADB_GetOsUser(char *Buffer, size_t Size)
 
   Buffer[0] = '\0';
 
-  if (getpwuid_r(geteuid(), &pwd, pwbuf, sizeof(pwbuf), &result) == 0 &&
-      result != NULL && result->pw_name != NULL && result->pw_name[0] != '\0')
+  size_max = sysconf(_SC_GETPW_R_SIZE_MAX);
+  pwbuf_len = (size_max > 0) ? (size_t)size_max : 1024;
+
+  for (;;)
   {
-    user = result->pw_name;
+    char *new_pwbuf = (char *)MADB_REALLOC(pwbuf, pwbuf_len);
+    if (!new_pwbuf)
+    {
+      break;
+    }
+    pwbuf = new_pwbuf;
+    result = NULL;
+    rc = getpwuid_r(geteuid(), &pwd, pwbuf, pwbuf_len, &result);
+    if (rc == 0 && result != NULL && result->pw_name != NULL && result->pw_name[0] != '\0')
+    {
+      user = result->pw_name;
+      break;
+    }
+    if (rc != ERANGE || pwbuf_len >= (64 * 1024))
+    {
+      break;
+    }
+    pwbuf_len *= 2;
   }
-  else
+
+  if (!user)
   {
     user = getenv("USER");
     if (!user || !user[0])
@@ -448,17 +474,20 @@ BOOL MADB_GetOsUser(char *Buffer, size_t Size)
   if (user && user[0])
   {
     snprintf(Buffer, Size, "%s", user);
+    MADB_FREE(pwbuf);
     return TRUE;
   }
 
+  MADB_FREE(pwbuf);
   return FALSE;
 }
 
-BOOL MADB_GetClientIp(const char *Host, unsigned int Port, char *Buffer, size_t Size)
+BOOL MADB_GetClientIp(const char *Host, unsigned int Port, const char *BindAddress, char *Buffer, size_t Size)
 {
-  struct addrinfo hints, *res = NULL, *rp = NULL;
+  struct addrinfo hints, *res = NULL, *bind_res = NULL, *rp = NULL;
   char port_str[16];
   BOOL found = FALSE;
+  const int timeout_sec = 2;
 
   if (!Host || !Host[0] || !Buffer || Size == 0)
   {
@@ -470,22 +499,98 @@ BOOL MADB_GetClientIp(const char *Host, unsigned int Port, char *Buffer, size_t 
 
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_DGRAM;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+
+  if (BindAddress && BindAddress[0])
+  {
+    struct addrinfo bhints;
+    memset(&bhints, 0, sizeof(bhints));
+    bhints.ai_family = AF_UNSPEC;
+    bhints.ai_socktype = SOCK_STREAM;
+    bhints.ai_protocol = IPPROTO_TCP;
+    if (getaddrinfo(BindAddress, NULL, &bhints, &bind_res) != 0)
+    {
+      bind_res = NULL;
+    }
+  }
 
   if (getaddrinfo(Host, port_str, &hints, &res) != 0)
   {
+    if (bind_res)
+    {
+      freeaddrinfo(bind_res);
+    }
     return FALSE;
   }
 
   for (rp = res; rp != NULL; rp = rp->ai_next)
   {
     int sock = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+    int flags;
+    int rc;
+
     if (sock < 0)
     {
       continue;
     }
 
-    if (connect(sock, rp->ai_addr, rp->ai_addrlen) == 0)
+    if (bind_res)
+    {
+      struct addrinfo *brp;
+      int bound = 0;
+      for (brp = bind_res; brp != NULL; brp = brp->ai_next)
+      {
+        if (brp->ai_family != rp->ai_family)
+        {
+          continue;
+        }
+        if (bind(sock, brp->ai_addr, brp->ai_addrlen) == 0)
+        {
+          bound = 1;
+          break;
+        }
+      }
+      if (!bound)
+      {
+        close(sock);
+        continue;
+      }
+    }
+
+    flags = fcntl(sock, F_GETFL, 0);
+    if (flags >= 0)
+    {
+      fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+    }
+
+    rc = connect(sock, rp->ai_addr, rp->ai_addrlen);
+    if (rc != 0 && errno != EINPROGRESS && errno != EWOULDBLOCK)
+    {
+      close(sock);
+      continue;
+    }
+
+    if (rc != 0)
+    {
+      fd_set wset;
+      struct timeval tv;
+      int so_error = 0;
+      socklen_t err_len = sizeof(so_error);
+
+      FD_ZERO(&wset);
+      FD_SET(sock, &wset);
+      tv.tv_sec = timeout_sec;
+      tv.tv_usec = 0;
+      if (select(sock + 1, NULL, &wset, NULL, &tv) <= 0 ||
+          getsockopt(sock, SOL_SOCKET, SO_ERROR, &so_error, &err_len) < 0 ||
+          so_error != 0)
+      {
+        close(sock);
+        continue;
+      }
+    }
+
     {
       struct sockaddr_storage local_addr;
       socklen_t addr_len = sizeof(local_addr);
@@ -516,5 +621,9 @@ BOOL MADB_GetClientIp(const char *Host, unsigned int Port, char *Buffer, size_t 
   }
 
   freeaddrinfo(res);
+  if (bind_res)
+  {
+    freeaddrinfo(bind_res);
+  }
   return found;
 }

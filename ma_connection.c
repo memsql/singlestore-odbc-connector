@@ -854,17 +854,43 @@ real_connect:
     }
   }
 
-  if (!Dsn->Socket)
+  /* Skip _client_ip for non-TCP transports. libmariadb uses a Unix socket for a
+     null/"localhost" host unless protocol is TCP, and a named pipe when NamedPipe
+     is set or the host is ".". */
   {
-    char client_ip[64];
-    if (MADB_GetClientIp(Dsn->ServerName, Dsn->Port, client_ip, sizeof(client_ip)))
+    my_bool skip_client_ip= Dsn->Socket || Dsn->IsNamedPipe;
+    const char *host_for_ip= Dsn->ServerName;
+#ifndef _WIN32
+    if (!skip_client_ip &&
+        (MADB_IS_EMPTY(Dsn->ServerName) || strcmp(Dsn->ServerName, LOCAL_HOST) == 0))
     {
-      mysql_options4(Connection->mariadb, MYSQL_OPT_CONNECT_ATTR_ADD, "_client_ip", client_ip);
+      skip_client_ip= 1;
     }
-    else
+#else
+    if (!skip_client_ip && !MADB_IS_EMPTY(Dsn->ServerName) &&
+        strcmp(Dsn->ServerName, LOCAL_HOST_NAMEDPIPE) == 0)
     {
-      fprintf(stderr, "Warning: failed to determine client IP address for connection attribute '_client_ip'\n");
-      MDBUG_C_PRINT(Connection, "%s", "Warning: failed to determine client IP address for connection attribute '_client_ip'");
+      skip_client_ip= 1;
+    }
+    if (MADB_IS_EMPTY(host_for_ip))
+    {
+      host_for_ip= LOCAL_HOST;
+    }
+#endif
+    if (!skip_client_ip)
+    {
+      char client_ip[64];
+      if (MADB_GetClientIp(host_for_ip, Dsn->Port,
+                          Connection->mariadb->options.bind_address,
+                          client_ip, sizeof(client_ip)))
+      {
+        mysql_options4(Connection->mariadb, MYSQL_OPT_CONNECT_ATTR_ADD, "_client_ip", client_ip);
+      }
+      else
+      {
+        fprintf(stderr, "Warning: failed to determine client IP address for connection attribute '_client_ip'\n");
+        MDBUG_C_PRINT(Connection, "%s", "Warning: failed to determine client IP address for connection attribute '_client_ip'");
+      }
     }
   }
 

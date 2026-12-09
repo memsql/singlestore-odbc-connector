@@ -59,7 +59,7 @@ SQLRETURN MADB_Dbc_GetCurrentDB(MADB_Dbc *Connection, SQLPOINTER CurrentDB, SQLI
 /* Has platform versions */
 char* MADB_GetDefaultPluginsDir(char* Buffer, size_t Size);
 BOOL MADB_GetOsUser(char *Buffer, size_t Size);
-BOOL MADB_GetClientIp(const char *Host, unsigned int Port, char *Buffer, size_t Size);
+BOOL MADB_GetClientIp(const char *Host, unsigned int Port, const char *BindAddress, char *Buffer, size_t Size);
 
 #define MADB_SUPPORTED_CONVERSIONS  SQL_CVT_BIGINT | SQL_CVT_BINARY | SQL_CVT_BIT | SQL_CVT_CHAR | SQL_CVT_DATE |\
                                     SQL_CVT_DECIMAL | SQL_CVT_DOUBLE | SQL_CVT_FLOAT |\

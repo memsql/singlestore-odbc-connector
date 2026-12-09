@@ -387,11 +387,12 @@ BOOL MADB_GetOsUser(char *Buffer, size_t Size)
   return FALSE;
 }
 
-BOOL MADB_GetClientIp(const char *Host, unsigned int Port, char *Buffer, size_t Size)
+BOOL MADB_GetClientIp(const char *Host, unsigned int Port, const char *BindAddress, char *Buffer, size_t Size)
 {
-  struct addrinfo hints, *res = NULL, *rp = NULL;
+  struct addrinfo hints, *res = NULL, *bind_res = NULL, *rp = NULL;
   char port_str[16];
   BOOL found = FALSE;
+  const DWORD timeout_ms = 2000;
 
   if (!Host || !Host[0] || !Buffer || Size == 0)
   {
@@ -403,22 +404,96 @@ BOOL MADB_GetClientIp(const char *Host, unsigned int Port, char *Buffer, size_t 
 
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_DGRAM;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+
+  if (BindAddress && BindAddress[0])
+  {
+    struct addrinfo bhints;
+    memset(&bhints, 0, sizeof(bhints));
+    bhints.ai_family = AF_UNSPEC;
+    bhints.ai_socktype = SOCK_STREAM;
+    bhints.ai_protocol = IPPROTO_TCP;
+    if (getaddrinfo(BindAddress, NULL, &bhints, &bind_res) != 0)
+    {
+      bind_res = NULL;
+    }
+  }
 
   if (getaddrinfo(Host, port_str, &hints, &res) != 0)
   {
+    if (bind_res)
+    {
+      freeaddrinfo(bind_res);
+    }
     return FALSE;
   }
 
   for (rp = res; rp != NULL; rp = rp->ai_next)
   {
     SOCKET sock = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+    u_long nonblock = 1;
+    int rc;
+
     if (sock == INVALID_SOCKET)
     {
       continue;
     }
 
-    if (connect(sock, rp->ai_addr, (int)rp->ai_addrlen) == 0)
+    if (bind_res)
+    {
+      struct addrinfo *brp;
+      int bound = 0;
+      for (brp = bind_res; brp != NULL; brp = brp->ai_next)
+      {
+        if (brp->ai_family != rp->ai_family)
+        {
+          continue;
+        }
+        if (bind(sock, brp->ai_addr, (int)brp->ai_addrlen) == 0)
+        {
+          bound = 1;
+          break;
+        }
+      }
+      if (!bound)
+      {
+        closesocket(sock);
+        continue;
+      }
+    }
+
+    ioctlsocket(sock, FIONBIO, &nonblock);
+    rc = connect(sock, rp->ai_addr, (int)rp->ai_addrlen);
+    if (rc != 0)
+    {
+      int wsa_err = WSAGetLastError();
+      if (wsa_err != WSAEWOULDBLOCK && wsa_err != WSAEINPROGRESS)
+      {
+        closesocket(sock);
+        continue;
+      }
+
+      {
+        fd_set wset;
+        struct timeval tv;
+        int so_error = 0;
+        int err_len = sizeof(so_error);
+
+        FD_ZERO(&wset);
+        FD_SET(sock, &wset);
+        tv.tv_sec = (long)(timeout_ms / 1000);
+        tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
+        if (select(0, NULL, &wset, NULL, &tv) <= 0 ||
+            getsockopt(sock, SOL_SOCKET, SO_ERROR, (char *)&so_error, &err_len) == SOCKET_ERROR ||
+            so_error != 0)
+        {
+          closesocket(sock);
+          continue;
+        }
+      }
+    }
+
     {
       struct sockaddr_storage local_addr;
       int addr_len = sizeof(local_addr);
@@ -449,6 +524,10 @@ BOOL MADB_GetClientIp(const char *Host, unsigned int Port, char *Buffer, size_t 
   }
 
   freeaddrinfo(res);
+  if (bind_res)
+  {
+    freeaddrinfo(bind_res);
+  }
   return found;
 }
 
