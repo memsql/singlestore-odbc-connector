@@ -26,6 +26,7 @@
 
 #include "ma_odbc.h"
 #include <pathcch.h>
+#include <ws2tcpip.h>
 
 extern Client_Charset utf8;
 char LogFile[256];
@@ -355,4 +356,99 @@ BOOL MADB_DSN_PossibleConnect(MADB_Dsn *Dsn)
   return Dsn->ServerName && (Dsn->IsNamedPipe || Dsn->Port > 0);
 }
 /* }}} */
+
+BOOL MADB_GetOsUser(char *Buffer, size_t Size)
+{
+  DWORD len;
+
+  if (!Buffer || Size == 0)
+  {
+    return FALSE;
+  }
+
+  Buffer[0] = '\0';
+  len = (DWORD)Size;
+
+  if (GetUserNameA(Buffer, &len) && Buffer[0] != '\0')
+  {
+    return TRUE;
+  }
+
+  {
+    const char *user = getenv("USERNAME");
+    if (user && user[0])
+    {
+      _snprintf(Buffer, Size, "%s", user);
+      Buffer[Size - 1] = '\0';
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+BOOL MADB_GetClientIp(const char *Host, unsigned int Port, char *Buffer, size_t Size)
+{
+  struct addrinfo hints, *res = NULL, *rp = NULL;
+  char port_str[16];
+  BOOL found = FALSE;
+
+  if (!Host || !Host[0] || !Buffer || Size == 0)
+  {
+    return FALSE;
+  }
+
+  Buffer[0] = '\0';
+  _snprintf(port_str, sizeof(port_str), "%u", Port ? Port : 3306);
+
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_DGRAM;
+
+  if (getaddrinfo(Host, port_str, &hints, &res) != 0)
+  {
+    return FALSE;
+  }
+
+  for (rp = res; rp != NULL; rp = rp->ai_next)
+  {
+    SOCKET sock = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+    if (sock == INVALID_SOCKET)
+    {
+      continue;
+    }
+
+    if (connect(sock, rp->ai_addr, (int)rp->ai_addrlen) == 0)
+    {
+      struct sockaddr_storage local_addr;
+      int addr_len = sizeof(local_addr);
+      if (getsockname(sock, (struct sockaddr *)&local_addr, &addr_len) == 0)
+      {
+        const void *addr_ptr = NULL;
+        if (local_addr.ss_family == AF_INET)
+        {
+          addr_ptr = &((struct sockaddr_in *)&local_addr)->sin_addr;
+        }
+        else if (local_addr.ss_family == AF_INET6)
+        {
+          addr_ptr = &((struct sockaddr_in6 *)&local_addr)->sin6_addr;
+        }
+
+        if (addr_ptr && inet_ntop(local_addr.ss_family, addr_ptr, Buffer, Size) != NULL && Buffer[0] != '\0')
+        {
+          found = TRUE;
+        }
+      }
+    }
+
+    closesocket(sock);
+    if (found)
+    {
+      break;
+    }
+  }
+
+  freeaddrinfo(res);
+  return found;
+}
 

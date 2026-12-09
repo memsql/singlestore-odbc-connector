@@ -26,6 +26,12 @@
 
 #include <ma_odbc.h>
 #include <stdarg.h>
+#include <unistd.h>
+#include <pwd.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netdb.h>
+#include <arpa/inet.h>
 #include "ma_conv_charset.h"
 
 extern MARIADB_CHARSET_INFO *DmUnicodeCs;
@@ -409,4 +415,106 @@ BOOL MADB_DSN_PossibleConnect(MADB_Dsn *Dsn)
 char* MADB_GetDefaultPluginsDir(char* Buffer, size_t Size)
 {
   return NULL;
+}
+
+BOOL MADB_GetOsUser(char *Buffer, size_t Size)
+{
+  struct passwd pwd;
+  struct passwd *result = NULL;
+  char pwbuf[1024];
+  const char *user = NULL;
+
+  if (!Buffer || Size == 0)
+  {
+    return FALSE;
+  }
+
+  Buffer[0] = '\0';
+
+  if (getpwuid_r(geteuid(), &pwd, pwbuf, sizeof(pwbuf), &result) == 0 &&
+      result != NULL && result->pw_name != NULL && result->pw_name[0] != '\0')
+  {
+    user = result->pw_name;
+  }
+  else
+  {
+    user = getenv("USER");
+    if (!user || !user[0])
+    {
+      user = getenv("LOGNAME");
+    }
+  }
+
+  if (user && user[0])
+  {
+    snprintf(Buffer, Size, "%s", user);
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+BOOL MADB_GetClientIp(const char *Host, unsigned int Port, char *Buffer, size_t Size)
+{
+  struct addrinfo hints, *res = NULL, *rp = NULL;
+  char port_str[16];
+  BOOL found = FALSE;
+
+  if (!Host || !Host[0] || !Buffer || Size == 0)
+  {
+    return FALSE;
+  }
+
+  Buffer[0] = '\0';
+  snprintf(port_str, sizeof(port_str), "%u", Port ? Port : 3306);
+
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_DGRAM;
+
+  if (getaddrinfo(Host, port_str, &hints, &res) != 0)
+  {
+    return FALSE;
+  }
+
+  for (rp = res; rp != NULL; rp = rp->ai_next)
+  {
+    int sock = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+    if (sock < 0)
+    {
+      continue;
+    }
+
+    if (connect(sock, rp->ai_addr, rp->ai_addrlen) == 0)
+    {
+      struct sockaddr_storage local_addr;
+      socklen_t addr_len = sizeof(local_addr);
+      if (getsockname(sock, (struct sockaddr *)&local_addr, &addr_len) == 0)
+      {
+        const void *addr_ptr = NULL;
+        if (local_addr.ss_family == AF_INET)
+        {
+          addr_ptr = &((struct sockaddr_in *)&local_addr)->sin_addr;
+        }
+        else if (local_addr.ss_family == AF_INET6)
+        {
+          addr_ptr = &((struct sockaddr_in6 *)&local_addr)->sin6_addr;
+        }
+
+        if (addr_ptr && inet_ntop(local_addr.ss_family, addr_ptr, Buffer, (socklen_t)Size) != NULL && Buffer[0] != '\0')
+        {
+          found = TRUE;
+        }
+      }
+    }
+
+    close(sock);
+    if (found)
+    {
+      break;
+    }
+  }
+
+  freeaddrinfo(res);
+  return found;
 }
