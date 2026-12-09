@@ -2036,15 +2036,30 @@ ODBC_TEST(driver_connect_with_attrs) {
   CHECK_DBC_RC(hdbc, SQLAllocHandle(SQL_HANDLE_STMT, hdbc, &hstmt));
 
 #ifdef IS_ON_S2MS
-  SQLCHAR buff[1024];
-  my_bool success = FALSE;
-  OK_SIMPLE_STMT(hstmt, "SELECT ATTRIBUTE_VALUE FROM information_schema.mv_connection_attributes");
+  SQLCHAR name_buff[256];
+  SQLCHAR val_buff[1024];
+  my_bool has_program_name = FALSE;
+  my_bool has_pid = FALSE;
+  my_bool has_os_user = FALSE;
+  my_bool has_client_ip = FALSE;
+  OK_SIMPLE_STMT(hstmt, "SELECT ATTRIBUTE_NAME, ATTRIBUTE_VALUE FROM information_schema.mv_connection_attributes");
   while (SQLFetch(hstmt) == SQL_SUCCESS)
   {
-    my_fetch_str(hstmt, buff, 1);
-    if (!strcmp(buff, "driver_connect_with_attrs_test")) success = TRUE;
+    my_fetch_str(hstmt, name_buff, 1);
+    my_fetch_str(hstmt, val_buff, 2);
+    if (!strcmp((char*)name_buff, "program_name") && !strcmp((char*)val_buff, "driver_connect_with_attrs_test"))
+      has_program_name = TRUE;
+    else if (!strcmp((char*)name_buff, "_pid") && val_buff[0] != '\0')
+      has_pid = TRUE;
+    else if (!strcmp((char*)name_buff, "_os_user") && val_buff[0] != '\0')
+      has_os_user = TRUE;
+    else if (!strcmp((char*)name_buff, "_client_ip") && val_buff[0] != '\0')
+      has_client_ip = TRUE;
   }
-  FAIL_IF(!success, "information_schema.mv_connection_attributes doesn't contain driver_connect_with_attrs_test ATTRIBUTE_VALUE");
+  FAIL_IF(!has_program_name, "information_schema.mv_connection_attributes doesn't contain driver_connect_with_attrs_test ATTRIBUTE_VALUE");
+  FAIL_IF(!has_pid, "information_schema.mv_connection_attributes doesn't contain _pid attribute");
+  FAIL_IF(!has_os_user, "information_schema.mv_connection_attributes doesn't contain _os_user attribute");
+  FAIL_IF(!has_client_ip, "information_schema.mv_connection_attributes doesn't contain _client_ip attribute");
 #endif
   CHECK_STMT_RC(hstmt, SQLFreeHandle(SQL_HANDLE_STMT, hstmt));
   CHECK_DBC_RC(hdbc, SQLDisconnect(hdbc));

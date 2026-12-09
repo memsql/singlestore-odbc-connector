@@ -841,6 +841,33 @@ real_connect:
 #endif
   mysql_options4(Connection->mariadb, MYSQL_OPT_CONNECT_ATTR_ADD, "_driver_version", SS_ODBC_VERSION);
 
+  {
+    char os_user[256];
+    if (MADB_GetOsUser(os_user, sizeof(os_user)))
+    {
+      mysql_options4(Connection->mariadb, MYSQL_OPT_CONNECT_ATTR_ADD, "_os_user", os_user);
+    }
+    else
+    {
+      fprintf(stderr, "Warning: failed to determine client OS user for connection attribute '_os_user'\n");
+      MDBUG_C_PRINT(Connection, "%s", "Warning: failed to determine client OS user for connection attribute '_os_user'");
+    }
+  }
+
+  if (!Dsn->Socket)
+  {
+    char client_ip[64];
+    if (MADB_GetClientIp(Dsn->ServerName, Dsn->Port, client_ip, sizeof(client_ip)))
+    {
+      mysql_options4(Connection->mariadb, MYSQL_OPT_CONNECT_ATTR_ADD, "_client_ip", client_ip);
+    }
+    else
+    {
+      fprintf(stderr, "Warning: failed to determine client IP address for connection attribute '_client_ip'\n");
+      MDBUG_C_PRINT(Connection, "%s", "Warning: failed to determine client IP address for connection attribute '_client_ip'");
+    }
+  }
+
   if (!MADB_IS_EMPTY(Dsn->App))
   {
     mysql_options4(Connection->mariadb, MYSQL_OPT_CONNECT_ATTR_ADD, "program_name", Dsn->App);
